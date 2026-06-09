@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Control de Inventario</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#1976D2">
+  <link rel="stylesheet" href="style.css">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%231976D2'/%3E%3Ctext x='50' y='67' font-size='50' text-anchor='middle' fill='white'%3E🛠️%3C/text%3E%3C/svg%3E">
+</head>
+<body>
+  <div class="app-header">
+    <button id="btnBackToMenu" class="btn-back-nav" aria-label="Volver al menú" style="visibility: hidden;">⬅️</button>
+    <h1 id="appTitle">🛠️ Control de Inventario</h1>
+  </div>
+
+  <div id="main-menu" class="menu-grid active">
+    <div class="menu-item" data-target="sec-categories">
+      <div class="menu-icon">📁</div>
+      <div class="menu-label">Categorías</div>
+      <div class="menu-desc">Gestionar familias de herramientas</div>
+    </div>
+    <div class="menu-item" data-target="sec-tools">
+      <div class="menu-icon">🔧</div>
+      <div class="menu-label">Herramientas</div>
+      <div class="menu-desc">Registrar y buscar activos físicos</div>
+    </div>
+    <div class="menu-item" data-target="sec-reports">
+      <div class="menu-icon">🖨️</div>
+      <div class="menu-label">Reportes PDF</div>
+      <div class="menu-desc">Generar balances optimizados</div>
+    </div>
+    <div class="menu-item" data-target="sec-stats">
+      <div class="menu-icon">📊</div>
+      <div class="menu-label">Métricas</div>
+      <div class="menu-desc">Resumen general de unidades</div>
+    </div>
+    <div class="menu-item" data-target="sec-backup">
+      <div class="menu-icon">📦</div>
+      <div class="menu-label">Respaldos</div>
+      <div class="menu-desc">Exportar e importar datos locales</div>
+    </div>
+    <div class="menu-item" id="menuInstallBtn">
+      <div class="menu-icon">📲</div>
+      <div class="menu-label">Instalar App</div>
+      <div class="menu-desc">Usar sin internet en el dispositivo</div>
+    </div>
+  </div>
+
+  <div id="sec-categories" class="section-content">
+    <div class="card">
+      <h3>📁 Registrar Nueva Categoría</h3>
+      <p class="section-desc">Defina las categorías de los bienes de la institución (ej. Herramientas Manuales, Equipos Tecnológicos).</p>
+      <label for="categoryName" class="field-label">Nombre de la Categoría:</label>
+      <input type="text" id="categoryName" placeholder="Ej. Materiales de Construcción" autocomplete="off">
+      <button id="addCategoryBtn" class="btn success">Añadir Categoría</button>
+    </div>
+    <div class="card">
+      <h3>📁 Catálogo de Categorías</h3>
+      <div id="categoryList" class="person-list"></div>
+    </div>
+  </div>
+
+  <div id="sec-tools" class="section-content">
+    <div class="card">
+      <h3>🔧 Registrar Nuevo Activo / Herramienta</h3>
+      
+      <label for="toolName" class="field-label">Nombre del Activo (Obligatorio):</label>
+      <input type="text" id="toolName" placeholder="Ej. Esmeril Angular 4-1/2\" autocomplete="off">
+      
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+        <div>
+          <label for="toolBrand" class="field-label">Marca:</label>
+          <input type="text" id="toolBrand" placeholder="Ej. Bosch" autocomplete="off">
+        </div>
+        <div>
+          <label for="toolModel" class="field-label">Modelo:</label>
+          <input type="text" id="toolModel" placeholder="Ej. GWS 700" autocomplete="off">
+        </div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px;">
+        <div>
+          <label for="toolSerial" class="field-label">Serial / Identificador Único:</label>
+          <input type="text" id="toolSerial" placeholder="Ej. SN-83921A" autocomplete="off">
+        </div>
+        <div>
+          <label for="toolQty" class="field-label">Cantidad:</label>
+          <input type="number" id="toolQty" min="1" value="1" autocomplete="off" style="width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid #BDBDBD; border-radius: 4px; font-size: 0.95rem; background-color: #FAFAFA;">
+        </div>
+      </div>
+
+      <label for="toolCategorySelect" class="field-label">Categoría Asociada:</label>
+      <select id="toolCategorySelect"></select>
+
+      <label for="toolDate" class="field-label">Fecha de Adquisición:</label>
+      <input type="date" id="toolDate">
+
+      <button id="addToolBtn" class="btn primary">Guardar Activo en Inventario</button>
+    </div>
+
+    <div class="card">
+      <h3>🔍 Búsqueda Rápida de Herramientas</h3>
+      <input type="text" id="searchToolInput" placeholder="Buscar por nombre, marca o serial..." autocomplete="off">
+      <div id="toolList" class="person-list"></div>
+    </div>
+  </div>
+
+  <div id="sec-reports" class="section-content">
+    <div class="card">
+      <h3>🖨️ Generar Balance Escrito de Inventario</h3>
+      <p class="section-desc">Seleccione el alcance del reporte. Se estructurará un documento formateado listo para guardarse como PDF o imprimirse directamente.</p>
+      <label for="reportCategoryFilter" class="field-label">Filtrar por Categoría:</label>
+      <select id="reportCategoryFilter"></select>
+      <button id="generatePdfBtn" class="btn success">Generar y Abrir Panel de Impresión</button>
+    </div>
+  </div>
+
+  <div id="sec-stats" class="section-content">
+    <div class="card">
+      <h3>📊 Resumen de Unidades Locales</h3>
+      <div class="stats-box-grid">
+        <div class="stat-box">
+          <span id="stat-total-categories" class="stat-num">0</span>
+          <span class="stat-label">Categorías</span>
+        </div>
+        <div class="stat-box">
+          <span id="stat-total-tools" class="stat-num">0</span>
+          <span class="stat-label">Variedad de Ítems</span>
+        </div>
+      </div>
+      <div class="stat-box" style="margin-top: 10px; background-color: #E8F5E9;">
+        <span id="stat-total-qty" class="stat-num" style="color: #2E7D32;">0</span>
+        <span class="stat-label">Total Unidades Físicas (Existencias)</span>
+      </div>
+    </div>
+    <div class="card">
+      <h3>📁 Cantidades Totales por Categoría</h3>
+      <div id="statsCategoriesResult"></div>
+    </div>
+  </div>
+
+  <div id="sec-backup" class="section-content">
+    <div class="card">
+      <h3>📦 Exportar Datos Locales (Backup)</h3>
+      <p class="section-desc">Descargue un archivo de respaldo en formato JSON conteniendo todas las categorías e instrumentos registrados de manera offline.</p>
+      <button id="btnBackupAll" class="btn primary">Descargar Archivo de Respaldo (.json)</button>
+    </div>
+    <div class="card">
+      <h3>📥 Importar Base de Datos Externa</h3>
+      <p class="section-desc">Seleccione un archivo de respaldo JSON generado previamente para consolidar y añadir los ítems ausentes.</p>
+      <button id="btnTriggerFileInput" class="btn secondary">Seleccionar Archivo JSON</button>
+      <input type="file" id="importFileInput" accept=".json" style="display: none;">
+      <p id="selectedFileInfo" style="margin-top: 10px; font-size: 0.85rem; font-weight: bold; color: #555;">Ningún archivo seleccionado</p>
+      <button id="btnProcessImport" class="btn success" style="display: none; margin-top: 10px;">Procesar e Integrar Registros</button>
+    </div>
+    <div class="card" style="border: 1px solid #FFCDD2;">
+      <h3 style="color: var(--danger-color);">🚨 Zona de Peligro Interno</h3>
+      <p class="section-desc">Elimina de forma absoluta la memoria de almacenamiento del dispositivo móvil u ordenador.</p>
+      <button id="resetAllDataBtn" class="btn" style="background-color: var(--danger-color);">Vaciar Base de Datos Local</button>
+    </div>
+  </div>
+
+  <div id="editToolModal" class="modal-overlay">
+    <div class="modal-content">
+      <h3>Editar Datos de Herramienta</h3>
+      <input type="hidden" id="editToolId">
+      
+      <label for="editToolName" class="field-label">Nombre (Obligatorio):</label>
+      <input type="text" id="editToolName" autocomplete="off">
+      
+      <label for="editToolBrand" class="field-label">Marca:</label>
+      <input type="text" id="editToolBrand" autocomplete="off">
+      
+      <label for="editToolModel" class="field-label">Modelo:</label>
+      <input type="text" id="editToolModel" autocomplete="off">
+
+      <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 10px;">
+        <div>
+          <label for="editToolSerial" class="field-label">Serial / Código:</label>
+          <input type="text" id="editToolSerial" autocomplete="off">
+        </div>
+        <div>
+          <label for="editToolQty" class="field-label">Cantidad:</label>
+          <input type="number" id="editToolQty" min="1" style="width: 100%; padding: 10px; margin-bottom: 12px; border: 1px solid #BDBDBD; border-radius: 4px; font-size: 0.95rem; background-color: #FAFAFA;">
+        </div>
+      </div>
+      
+      <label for="editToolCategorySelect" class="field-label">Categoría:</label>
+      <select id="editToolCategorySelect"></select>
+      
+      <label for="editToolDate" class="field-label">Fecha Adquisición:</label>
+      <input type="date" id="editToolDate">
+
+      <div class="button-group" style="margin-top: 15px;">
+        <button id="cancelEditBtn" class="btn secondary">Cancelar</button>
+        <button id="saveEditBtn" class="btn success">Guardar Cambios</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pwaHelpModal" class="modal-overlay">
+    <div class="modal-content">
+      <h3>📲 Instrucciones de Instalación</h3>
+      <p style="font-size: 0.9rem; margin-bottom: 12px; line-height: 1.4;">Para instalar esta aplicación en su equipo y trabajar 100% sin conexión a internet:</p>
+      <ul style="font-size: 0.85rem; padding-left: 20px; margin-bottom: 15px; line-height: 1.5;">
+        <li><b>En Android (Chrome):</b> Toque los 3 puntos de la esquina superior y elija "Instalar aplicación" o "Agregar a la pantalla principal".</li>
+        <li><b>En iPhone/iPad (Safari):</b> Toque el botón "Compartir" (cuadrado con flecha hacia arriba) y seleccione "Agregar a Inicio".</li>
+        <li><b>En Computadora:</b> Haga clic en el ícono de la computadora con una flecha que aparece en la barra de direcciones superior.</li>
+      </ul>
+      <button id="closePwaHelpBtn" class="btn primary">Entendido</button>
+    </div>
+  </div>
+
+  <div id="statusMsg" class="status"></div>
+
+  <div id="printArea" class="print-only"></div>
+
+  <script src="dexie.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
