@@ -1,350 +1,548 @@
-// Inicializar base de datos con IndexedDB de Dexie
-const db = new Dexie('AsistenciaDB');
-
-// CLAVE OPTIMIZACIÓN OPCIÓN 3: Añadimos la tabla 'localBackups' para el historial interno
-db.version(5).stores({
-  persons: '++id, &cedula, nombre, sexo',
-  attendance: '++id, personId, date, [personId+date], estado, hora',
-  settings: 'key, value',
-  localBackups: '++id, timestamp, dateString' // Almacena respaldos automáticos locales
+// Inicializar base de datos relacional para el Inventario con Dexie
+const db = new Dexie('InventarioHerramientasDB');
+db.version(1).stores({
+  categories: '++id, nombre',
+  tools: '++id, nombre, marca, modelo, serial, cantidad, categoriaId, fechaAdquisicion'
 });
 
 let deferredPrompt = null; 
-let searchFilterQuery = ''; 
-let workingDays = [1, 2, 3, 4, 5]; // Lunes a Viernes por defecto
+let toolSearchQuery = ''; 
+let loadedBackupData = null; 
 
-// ========== FUNCIÓN AUXILIAR: SANEAR CÉDULA ==========
-function sanitizeCedula(cedulaStr) {
-  if (!cedulaStr) return '';
-  return cedulaStr.toString().replace(/[\s\.\-_VvEe]/g, '').trim();
-}
-
-// ========== FUNCIÓN AUXILIAR: FECHA ACTUAL ==========
+// ========== UTILERÍAS ==========
 function getFormattedCurrentDate() {
   const d = new Date();
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-// ========== SEGURIDAD: SOLICITAR ALMACENAMIENTO PERSISTENTE ==========
-async function requestPersistentStorage() {
-  if (navigator.storage && navigator.storage.persist) {
-    try {
-      const isPersisted = await navigator.storage.persisted();
-      console.log(`[Almacenamiento] ¿Ya es persistente?: ${isPersisted}`);
-      
-      if (!isPersisted) {
-        const granted = await navigator.storage.persist();
-        if (granted) {
-          console.log("✅ [Almacenamiento] El sistema operativo otorgó almacenamiento PERSISTENTE protegido.");
-        } else {
-          console.warn("⚠️ [Almacenamiento] El sistema denegó la persistencia automática. Los datos podrían peligro si el disco se llena.");
-        }
-      }
-    } catch (error) {
-      console.error("Error al solicitar persistencia de almacenamiento:", error);
-    }
-  }
-}
+// ========== MANEJO DE FLUJO Y NAVEGACIÓN ==========
+document.querySelectorAll('.menu-item').forEach(item => {
+  item.addEventListener('click', () => {
+    const targetSectionId = item.dataset.target;
+    if (!targetSectionId) return;
 
-// ========== SEGURIDAD: SISTEMA DE RESPALDOS AUTOMÁTICOS INTERNOS ==========
-async function generateAutomaticBackup() {
-  try {
-    // 1. Extraer todos los datos actuales de la DB local
-    const persons = await db.persons.toArray();
-    const attendance = await db.attendance.toArray();
-    const settings = await db.settings.toArray();
-
-    // Si no hay datos, no tiene sentido respaldar un estado vacío inicial
-    if (persons.length === 0 && attendance.length === 0) return;
-
-    const backupPayload = {
-      version: 5,
-      date: new Date().toISOString(),
-      data: { persons, attendance, settings }
-    };
-
-    const d = new Date();
-    const dateString = `${d.toLocaleDateString()} ${d.toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}`;
-
-    // 2. Guardar el nuevo respaldo en la tabla interna de Dexie
-    await db.localBackups.add({
-      timestamp: Date.now(),
-      dateString: dateString,
-      jsonString: JSON.stringify(backupPayload)
-    });
-
-    // 3. Mantener ÚNICAMENTE los últimos 3 respaldos para no saturar el almacenamiento del teléfono
-    const allBackups = await db.localBackups.orderBy('timestamp').toArray();
-    if (allBackups.length > 3) {
-      const quantityToRemove = allBackups.length - 3;
-      for (let i = 0; i < quantityToRemove; i++) {
-        await db.localBackups.delete(allBackups[i].id);
-      }
-    }
+    const label = item.querySelector('.menu-label').innerText;
     
-    console.log("🔒 [Respaldo] Copia de seguridad interna generada y rotada correctamente.");
-    if (typeof loadLocalBackupsTable === 'function') loadLocalBackupsTable(); // Actualiza la UI si existe la tabla
+    document.getElementById('main-menu').classList.remove('active');
+    document.getElementById(targetSectionId).classList.add('active');
+    
+    document.getElementById('btnBackToMenu').style.visibility = 'visible';
+    document.getElementById('appTitle').innerText = label;
 
-  } catch (error) {
-    console.error("Error generando respaldo automático:", error);
+    // Cargas automáticas al abrir vistas
+    if (targetSectionId === 'sec-categories') loadCategories();
+    if (targetSectionId === 'sec-tools') { loadToolSelects(); loadTools(); }
+    if (targetSectionId === 'sec-reports') loadReportFilters();
+    if (targetSectionId === 'sec-stats') loadStatsDashboard();
+  });
+});
+
+document.getElementById('btnBackToMenu').addEventListener('click', () => {
+  document.querySelectorAll('.section-content').forEach(sec => sec.classList.remove('active'));
+  document.getElementById('main-menu').classList.add('active');
+  document.getElementById('btnBackToMenu').style.visibility = 'hidden';
+  document.getElementById('appTitle').innerText = '🛠️ Control de Inventario';
+});
+
+// Captura de instalación PWA
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault(); deferredPrompt = e;
+});
+
+document.getElementById('menuInstallBtn').addEventListener('click', async () => {
+  if (deferredPrompt) {
+    deferredPrompt.prompt();
+    const { outcome } = await deferredPrompt.userChoice;
+    if (outcome === 'accepted') showStatus('✅ ¡App instalada con éxito!', 3000);
+    deferredPrompt = null;
+  } else {
+    document.getElementById('pwaHelpModal').classList.add('open');
   }
-}
+});
 
-// ========== RESTAURAR RESPALDO INTERNO SELECCIONADO ==========
-async function restoreLocalBackupById(id) {
-  const backup = await db.localBackups.get(id);
-  if (!backup) return;
+document.getElementById('closePwaHelpBtn').addEventListener('click', () => {
+  document.getElementById('pwaHelpModal').classList.remove('open');
+});
 
-  if (!confirm(`⚠️ ¿Estás seguro de que deseas restaurar el respaldo del día [${backup.dateString}]?\nSe sobrescribirán todos los datos actuales.`)) {
+// ========== MÓDULO: CATEGORÍAS (CRUD) ==========
+async function loadCategories() {
+  const categories = await db.categories.toArray();
+  const container = document.getElementById('categoryList');
+  
+  if (categories.length === 0) {
+    container.innerHTML = '<p>No hay categorías registradas.</p>';
     return;
   }
 
-  try {
-    const backupData = JSON.parse(backup.jsonString);
-    
-    // Limpiar tablas actuales de datos operativos
-    await db.persons.clear();
-    await db.attendance.clear();
-    await db.settings.clear();
+  container.innerHTML = categories.map(c => `
+    <div class="person-item">
+      <div class="person-info">
+        <div class="nombre">📁 ${escapeHtml(c.nombre)}</div>
+      </div>
+      <div class="action-buttons">
+        <button class="delete-category btn-action delete" data-id="${c.id}">Eliminar</button>
+      </div>
+    </div>
+  `).join('');
 
-    // Insertar datos del respaldo
-    if (backupData.data.persons.length > 0) await db.persons.bulkAdd(backupData.data.persons);
-    if (backupData.data.attendance.length > 0) await db.attendance.bulkAdd(backupData.data.attendance);
-    if (backupData.data.settings.length > 0) await db.settings.bulkPut(backupData.data.settings);
-
-    showStatus("✅ Base de datos restaurada con éxito desde el historial local.", 3500);
-    setTimeout(() => window.location.reload(), 1500);
-  } catch (error) {
-    console.error(error);
-    showStatus("❌ Error crítico al restaurar el respaldo interno.", 3000);
-  }
-}
-
-// ========== RENDERIZAR TABLA DE RESPALDOS EN LA UI DE CONFIGURACIÓN ==========
-async function loadLocalBackupsTable() {
-  const container = document.getElementById('localBackupsContainer');
-  if (!container) return;
-
-  try {
-    const backups = await db.localBackups.orderBy('timestamp').reverse().toArray();
-    
-    if (backups.length === 0) {
-      container.innerHTML = `<p class="sub-info">No hay respaldos automáticos generados todavía.</p>`;
-      return;
-    }
-
-    let html = `
-      <table class="report-table" style="margin-top: 10px; font-size: 0.9rem;">
-        <thead>
-          <tr>
-            <th>Fecha/Hora del Respaldo</th>
-            <th style="text-align: center;">Acción</th>
-          </tr>
-        </thead>
-        <tbody>
-    `;
-
-    backups.forEach(b => {
-      html += `
-        <tr>
-          <td>📅 ${b.dateString} <span style="font-size:0.75rem; color:var(--text-light);">(Auto)</span></td>
-          <td style="text-align: center;">
-            <button class="btn-action edit" onclick="restoreLocalBackupById(${b.id})" style="padding: 4px 8px; font-size:0.8rem;">🔄 Restaurar</button>
-          </td>
-        </tr>
-      `;
+  document.querySelectorAll('.delete-category').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if(!confirm('¿Eliminar esta categoría? Las herramientas asociadas se quedarán sin categoría.')) return;
+      const id = parseInt(btn.dataset.id);
+      await db.categories.delete(id);
+      await db.tools.where('categoriaId').equals(id).modify({ categoriaId: "" });
+      loadCategories();
+      showStatus('Categoría eliminada', 1500);
     });
-
-    html += `</tbody></table>`;
-    container.innerHTML = html;
-
-  } catch (error) {
-    console.error("Error al cargar la tabla de respaldos:", error);
-  }
-}
-
-// ========== INICIALIZACIÓN DE LA APLICACIÓN ==========
-document.addEventListener('DOMContentLoaded', async () => {
-  // 1. Solicitar blindaje de almacenamiento al sistema operativo
-  await requestPersistentStorage();
-  
-  // 2. Generar un respaldo preventivo de seguridad al arrancar la app
-  await generateAutomaticBackup();
-  
-  // 3. Cargar las vistas iniciales
-  if (document.getElementById('personListContainer')) loadPersons();
-  if (document.getElementById('localBackupsContainer')) loadLocalBackupsTable();
-});
-
-// ========== CARGA Y FILTRADO EFICIENTE DE PERSONAL ==========
-async function loadPersons() {
-  const personListContainer = document.getElementById('personListContainer');
-  if (!personListContainer) return;
-
-  personListContainer.innerHTML = '<div class="loading-spinner">Cargando personal...</div>';
-
-  try {
-    let persons = [];
-    const query = searchFilterQuery.trim();
-
-    if (query !== '') {
-      const cleanQuery = sanitizeCedula(query);
-      const matchesByName = await db.persons.where('nombre').startsWithIgnoreCase(query).toArray();
-      const matchesByCedula = await db.persons.where('cedula').startsWith(cleanQuery).toArray();
-      
-      const uniqueMap = new Map();
-      [...matchesByName, ...matchesByCedula].forEach(p => uniqueMap.set(p.id, p));
-      persons = Array.from(uniqueMap.values());
-    } else {
-      persons = await db.persons.orderBy('nombre').toArray();
-    }
-
-    if (persons.length === 0) {
-      personListContainer.innerHTML = `
-        <div class="empty-state">
-          <p>⚠️ No se encontraron personas registradas${query ? ' que coincidan con la búsqueda' : ''}.</p>
-        </div>`;
-      return;
-    }
-
-    personListContainer.innerHTML = '';
-    persons.forEach(person => {
-      const card = document.createElement('div');
-      card.className = 'person-card';
-      card.innerHTML = `
-        <div class="person-info">
-          <span class="person-avatar">${person.sexo === 'F' ? '👩‍💼' : '👨‍💼'}</span>
-          <div>
-            <h4 class="person-name">${escapeHtml(person.nombre)}</h4>
-            <p class="person-sub">C.I.: ${escapeHtml(person.cedula)} | Sexo: ${person.sexo}</p>
-          </div>
-        </div>
-        <div class="person-actions">
-          <button class="btn-action edit" onclick="openEditPersonModal(${person.id}, '${escapeHtml(person.nombre)}', '${escapeHtml(person.cedula)}', '${person.sexo}')" title="Editar">✏️</button>
-          <button class="btn-action delete" onclick="deletePerson(${person.id}, '${escapeHtml(person.nombre)}')" title="Eliminar">🗑️</button>
-        </div>
-      `;
-      personListContainer.appendChild(card);
-    });
-
-  } catch (error) {
-    console.error("Error cargando personal:", error);
-    personListContainer.innerHTML = '<div class="error-state">❌ Error al cargar la lista de personal.</div>';
-  }
-}
-
-// ========== GUARDAR NUEVA PERSONA CON AUTO-RESPALDO ==========
-document.getElementById('formAddPerson')?.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const nameInput = document.getElementById('personName');
-  const cedulaInput = document.getElementById('personCedula');
-  const sexoInput = document.getElementById('personSexo');
-
-  const nombre = nameInput.value.trim();
-  const rawCedula = cedulaInput.value.trim();
-  const sexo = sexoInput.value;
-
-  if (!nombre || !rawCedula) {
-    showStatus('⚠️ Por favor rellene todos los campos obligatorios', 3000);
-    return;
-  }
-
-  const cedula = sanitizeCedula(rawCedula);
-
-  try {
-    const existing = await db.persons.where('cedula').equals(cedula).first();
-    if (existing) {
-      showStatus(`🚫 La cédula ${rawCedula} ya se encuentra registrada.`, 3500);
-      return;
-    }
-
-    await db.persons.add({ nombre, cedula, sexo });
-    showStatus('✅ Persona agregada correctamente', 2500);
-
-    nameInput.value = '';
-    cedulaInput.value = '';
-    sexoInput.selectedIndex = 0;
-
-    // Ejecutar flujo de actualización y crear punto de restauración por el cambio estructural
-    loadPersons();
-    await generateAutomaticBackup();
-  } catch (error) {
-    console.error(error);
-    showStatus('❌ Error al guardar en la base de datos local', 3000);
-  }
-});
-
-// ========== BUSCADOR CON DEBOUNCE ==========
-let searchTimeout;
-document.getElementById('inputSearchPerson')?.addEventListener('input', (e) => {
-  searchFilterQuery = e.target.value;
-  clearTimeout(searchTimeout);
-  searchTimeout = setTimeout(() => {
-    loadPersons();
-  }, 200);
-});
-
-// ========== REGISTRO DEL SERVICE WORKER ==========
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js')
-      .then(reg => {
-        console.log('Service Worker registrado con éxito en alcance: ', reg.scope);
-        reg.addEventListener('updatefound', () => {
-          const newWorker = reg.installing;
-          newWorker.addEventListener('statechange', () => {
-            if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-              showStatus('🔄 Nueva versión detectada. Actualizando interfaz...', 4000);
-              setTimeout(() => window.location.reload(), 1500);
-            }
-          });
-        });
-      })
-      .catch(err => console.error('Error al registrar el Service Worker: ', err));
   });
 }
 
-// ========== RESETEAR TODA LA BASE DE DATOS ==========
-document.getElementById('resetAllDataBtn')?.addEventListener('click', async () => {
-  if (!confirm('⚠️ ¿ESTÁS SEGURO? Esta acción borrará de forma PERMANENTE a todo el personal registrado y el historial de asistencias.')) return;
-  if (!confirm('🚨 ¿Confirmar reseteo total? Perderás todos los datos locales si no has descargado un respaldo.')) return;
+document.getElementById('addCategoryBtn').addEventListener('click', async () => {
+  const nombre = document.getElementById('categoryName').value.trim();
+  if (!nombre) { showStatus('Escribe un nombre válido', 2000); return; }
+  
+  await db.categories.add({ nombre });
+  document.getElementById('categoryName').value = '';
+  loadCategories();
+  showStatus('Categoría añadida', 1500);
+});
 
-  try {
-    await db.persons.clear();
-    await db.attendance.clear();
-    await db.settings.clear();
-    await db.localBackups.clear(); // Limpia también el historial interno de copias
+// ========== MÓDULO: HERRAMIENTAS (CRUD) ==========
+async function loadToolSelects() {
+  const categories = await db.categories.toArray();
+  const selectAdd = document.getElementById('toolCategorySelect');
+  const selectEdit = document.getElementById('editToolCategorySelect');
+  
+  const optionsHtml = '<option value="">Seleccione una categoría...</option>' + 
+    categories.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`).join('');
+  
+  selectAdd.innerHTML = optionsHtml;
+  selectEdit.innerHTML = optionsHtml;
+}
 
-    workingDays = [1, 2, 3, 4, 5];
-    await db.settings.put({ key: 'workingDays', value: workingDays });
+async function loadTools() {
+  let tools = await db.tools.toArray();
+  const categories = await db.categories.toArray();
+  const catMap = new Map(categories.map(c => [c.id, c.nombre]));
+  const container = document.getElementById('toolList');
+
+  if (tools.length === 0) {
+    container.innerHTML = '<p>No hay herramientas en el inventario.</p>';
+    return;
+  }
+
+  if (toolSearchQuery.trim() !== '') {
+    const q = toolSearchQuery.toLowerCase().trim();
+    tools = tools.filter(t => 
+      t.nombre.toLowerCase().includes(q) || 
+      t.marca.toLowerCase().includes(q) || 
+      t.serial.toLowerCase().includes(q)
+    );
+  }
+
+  container.innerHTML = tools.map(t => `
+    <div class="person-item">
+      <div class="person-info">
+        <div class="nombre"><b>${escapeHtml(t.nombre)}</b> - ${escapeHtml(t.marca)}</div>
+        <div class="cedula">Mod: ${escapeHtml(t.modelo)} | Ser: ${escapeHtml(t.serial)}</div>
+        <div class="cedula" style="color:#1976D2;">Categoría: ${escapeHtml(catMap.get(parseInt(t.categoriaId)) || 'Ninguna')} | Cantidad: <b>${t.cantidad || 1}</b></div>
+      </div>
+      <div class="action-buttons">
+        <button class="edit-tool btn-action" data-id="${t.id}">Editar</button>
+        <button class="delete-tool btn-action delete" data-id="${t.id}">Eliminar</button>
+      </div>
+    </div>
+  `).join('');
+
+  document.querySelectorAll('.delete-tool').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if(!confirm('¿Eliminar esta herramienta del inventario?')) return;
+      const id = parseInt(btn.dataset.id);
+      await db.tools.delete(id);
+      loadTools();
+      showStatus('Herramienta eliminada', 1500);
+    });
+  });
+
+  document.querySelectorAll('.edit-tool').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = parseInt(btn.dataset.id);
+      const t = await db.tools.get(id);
+      if (t) {
+        document.getElementById('editToolId').value = t.id;
+        document.getElementById('editToolName').value = t.nombre;
+        document.getElementById('editToolBrand').value = t.marca === 'S/M' ? '' : t.marca;
+        document.getElementById('editToolModel').value = t.modelo === 'S/M' ? '' : t.modelo;
+        document.getElementById('editToolSerial').value = t.serial === 'S/S' ? '' : t.serial;
+        document.getElementById('editToolQty').value = t.cantidad || 1;
+        document.getElementById('editToolCategorySelect').value = t.categoriaId;
+        document.getElementById('editToolDate').value = t.fechaAdquisicion === '—' ? '' : t.fechaAdquisicion;
+        document.getElementById('editToolModal').classList.add('open');
+      }
+    });
+  });
+}
+
+document.getElementById('searchToolInput').addEventListener('input', (e) => {
+  toolSearchQuery = e.target.value;
+  loadTools();
+});
+
+document.getElementById('addToolBtn').addEventListener('click', async () => {
+  const nombre = document.getElementById('toolName').value.trim();
+  const brand = document.getElementById('toolBrand').value.trim() || 'S/M';
+  const model = document.getElementById('toolModel').value.trim() || 'S/M';
+  const serial = document.getElementById('toolSerial').value.trim() || 'S/S';
+  const qty = parseInt(document.getElementById('toolQty').value) || 1;
+  const categoriaId = document.getElementById('toolCategorySelect').value;
+  const fechaAdquisicion = document.getElementById('toolDate').value || '—';
+
+  if (!nombre) { showStatus('⚠️ El nombre de la herramienta es obligatorio', 2000); return; }
+  
+  if (serial !== 'S/S') {
+    const existe = await db.tools.where('serial').equals(serial).first();
+    if (existe) { showStatus('⚠️ Ya existe una herramienta registrada con ese serial', 2500); return; }
+  }
+
+  await db.tools.add({
+    nombre, marca: brand, modelo: model, serial, cantidad: qty,
+    categoriaId: categoriaId ? parseInt(categoriaId) : "", fechaAdquisicion
+  });
+
+  ['toolName', 'toolBrand', 'toolModel', 'toolSerial', 'toolCategorySelect', 'toolDate'].forEach(id => {
+    document.getElementById(id).value = '';
+  });
+  document.getElementById('toolQty').value = 1;
+
+  loadTools();
+  showStatus('🔧 Herramienta registrada con éxito', 1500);
+});
+
+document.getElementById('cancelEditBtn').addEventListener('click', () => {
+  document.getElementById('editToolModal').classList.remove('open');
+});
+
+document.getElementById('saveEditBtn').addEventListener('click', async () => {
+  const id = parseInt(document.getElementById('editToolId').value);
+  const nombre = document.getElementById('editToolName').value.trim();
+  const brand = document.getElementById('editToolBrand').value.trim() || 'S/M';
+  const model = document.getElementById('editToolModel').value.trim() || 'S/M';
+  const serial = document.getElementById('editToolSerial').value.trim() || 'S/S';
+  const qty = parseInt(document.getElementById('editToolQty').value) || 1;
+  const catId = document.getElementById('editToolCategorySelect').value;
+  const fecha = document.getElementById('editToolDate').value || '—';
+
+  if (!nombre) { showStatus('⚠️ El nombre no puede quedar vacío', 2000); return; }
+
+  if (serial !== 'S/S') {
+    const existe = await db.tools.where('serial').equals(serial).first();
+    if (existe && existe.id !== id) {
+      showStatus('⚠️ El serial ya belongs a otra herramienta', 2500);
+      return;
+    }
+  }
+
+  await db.tools.update(id, {
+    nombre, marca: brand, modelo: model, serial, cantidad: qty,
+    categoriaId: catId ? parseInt(catId) : "", fechaAdquisicion: fecha
+  });
+
+  document.getElementById('editToolModal').classList.remove('open');
+  loadTools();
+  showStatus('Cambios guardados con éxito', 1500);
+});
+
+// ========== MÓDULO: ESTADÍSTICAS POR CATEGORÍA ==========
+async function loadStatsDashboard() {
+  const totalCategories = await db.categories.count();
+  const tools = await db.tools.toArray();
+  const totalToolsTypes = tools.length;
+  
+  // Sumatoria total de todas las existencias físicas individuales
+  const totalQtyUnits = tools.reduce((sum, t) => sum + (t.cantidad || 1), 0);
+
+  document.getElementById('stat-total-categories').innerText = totalCategories;
+  document.getElementById('stat-total-tools').innerText = totalToolsTypes;
+  document.getElementById('stat-total-qty').innerText = totalQtyUnits;
+
+  const categories = await db.categories.toArray();
+  const container = document.getElementById('statsCategoriesResult');
+
+  if (categories.length === 0) {
+    container.innerHTML = '<p>No hay categorías para procesar métricas.</p>';
+    return;
+  }
+
+  container.innerHTML = categories.map(c => {
+    const catTools = tools.filter(t => parseInt(t.categoriaId) === c.id);
+    const countItems = catTools.length;
+    const countQty = catTools.reduce((sum, t) => sum + (t.cantidad || 1), 0);
     
-    showStatus('🔥 Todos los datos han sido eliminados con éxito', 3500);
-    setTimeout(() => window.location.reload(), 1200);
-  } catch (error) {
-    console.error(error);
-    showStatus('❌ Error al intentar resetear la base de datos', 3000);
+    return `
+      <div style="display:flex; justify-content:space-between; padding:10px; border-bottom:1px solid #eee; background:#f9f9f9; margin-bottom:4px; border-radius:4px; font-size:0.9rem;">
+        <span>📁 <b>${escapeHtml(c.nombre)}</b> <span style="color:#757575; font-size:0.8rem;">(${countItems} ref.)</span></span>
+        <span style="font-weight:bold; color:#2E7D32;">${countQty} uds.</span>
+      </div>
+    `;
+  }).join('');
+}
+
+// ========== MÓDULO: REPORTES COMPLETA EN PDF ==========
+async function loadReportFilters() {
+  const categories = await db.categories.toArray();
+  const select = document.getElementById('reportCategoryFilter');
+  select.innerHTML = '<option value="all">-- Todas las Categorías (Inventario General) --</option>' + 
+    categories.map(c => `<option value="${c.id}">${escapeHtml(c.nombre)}</option>`).join('');
+}
+
+document.getElementById('generatePdfBtn').addEventListener('click', async () => {
+  const filter = document.getElementById('reportCategoryFilter').value;
+  let tools = await db.tools.toArray();
+  const categories = await db.categories.toArray();
+  const catMap = new Map(categories.map(c => [c.id, c.nombre]));
+
+  let tituloReporte = "REPORTE GENERAL DE INVENTARIO DE BIENES";
+
+  if (filter !== 'all') {
+    const targetId = parseInt(filter);
+    tools = tools.filter(t => t.categoriaId === targetId);
+    const catNombre = catMap.get(targetId) || "Desconocida";
+    tituloReporte = `BALANCE DE INVENTARIO: ${catNombre.toUpperCase()}`;
+  }
+
+  if (tools.length === 0) { 
+    showStatus('⚠️ No existen herramientas registradas bajo este criterio para imprimir', 2500); 
+    return; 
+  }
+
+  const totalFisicoReporte = tools.reduce((sum, t) => sum + (t.cantidad || 1), 0);
+
+  // ALINEACIÓN TOTALMENTE REDISEÑADA EN UN 100% PARA INCLUIR LA COLUMNA CANTIDAD (CANT)
+  let filasHtml = tools.map((t, idx) => {
+    const marcaModelo = (t.marca === 'S/M' && t.modelo === 'S/M') 
+      ? 'Sin datos de marca/modelo' 
+      : `Marca: ${t.marca === 'S/M' ? 'Genérico' : t.marca} | Mod: ${t.modelo === 'S/M' ? 'S/Mod' : t.modelo}`;
+    
+    return `
+      <tr>
+        <td style="width: 6%; text-align: center; font-family: monospace; font-weight: bold;">
+          ${String(idx + 1).padStart(3, '0')}
+        </td>
+        
+        <td style="width: 38%;">
+          <div style="font-weight: 700; color: #111;">${escapeHtml(t.nombre)}</div>
+          <div class="print-subtext">${escapeHtml(marcaModelo)}</div>
+        </td>
+        
+        <td style="width: 21%; font-family: monospace; font-weight: 500; font-size: 8.5pt;">
+          ${t.serial === 'S/S' ? '<span style="color: #777; font-style: italic;">[SIN SERIAL]</span>' : escapeHtml(t.serial)}
+        </td>
+        
+        <td style="width: 15%; font-weight: 500;">
+          ${escapeHtml(catMap.get(parseInt(t.categoriaId)) || 'Sin categoría')}
+        </td>
+
+        <td style="width: 8%; text-align: center; font-weight: bold; font-family: monospace; font-size: 10pt; color: #1976D2;">
+          ${t.cantidad || 1}
+        </td>
+        
+        <td style="width: 12%; text-align: center; font-family: monospace; font-size: 8.5pt;">
+          ${t.fechaAdquisicion === '—' ? 'No reg.' : t.fechaAdquisicion}
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  // Estructura limpia inyectada al contenedor dedicado de impresión
+  document.getElementById('printArea').innerHTML = `
+    <div class="print-header">
+      <div class="print-title-container">
+        <h1 class="print-main-title">${tituloReporte}</h1>
+        <p class="print-subtitle">Sistema Local Integrado de Control de Bienes Públicos y Activos</p>
+      </div>
+      <div class="print-date-badge">
+        <strong>Fecha de Emisión:</strong><br>${getFormattedCurrentDate()}<br>
+        <strong>Estado de Datos:</strong> Local (Sincronizado)
+      </div>
+    </div>
+
+    <div class="print-summary-grid">
+      <div class="print-summary-card">
+        <span class="print-card-val">${totalFisicoReporte}</span>
+        <span class="print-card-lbl">Total Unidades Físicas Existentes</span>
+      </div>
+      <div class="print-summary-card" style="border-top-color: #2E7D32;">
+        <span class="print-card-val">${filter === 'all' ? categories.length : '01'}</span>
+        <span class="print-card-lbl">Categorías Auditadas</span>
+      </div>
+    </div>
+
+    <table class="print-table-report">
+      <thead>
+        <tr>
+          <th style="width: 6%; text-align: center;">Ítem</th>
+          <th style="width: 38%;">Descripción del Activo / Herramienta</th>
+          <th style="width: 21%;">Identificador / Serial Único</th>
+          <th style="width: 15%;">Categoría</th>
+          <th style="width: 8%; text-align: center;">Cant</th>
+          <th style="width: 12%; text-align: center;">Adquisición</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${filasHtml}
+      </tbody>
+    </table>
+
+    <div class="print-footer-signatures">
+      <div class="print-signature-box">
+        <div class="print-line"></div>
+        <p><strong>Responsable del Almacén</strong></p>
+        <p class="print-signature-sub">Revisión y Custodia de Herramientas</p>
+      </div>
+      <div class="print-signature-box">
+        <div class="print-line"></div>
+        <p><strong>Dirección de Bienes Públicos</strong></p>
+        <p class="print-signature-sub">Verificación, Control Técnico y Sello</p>
+      </div>
+    </div>
+  `;
+  
+  window.print();
+});
+
+// ========== MÓDULO: RESPALDOS Y CARGA DE DATOS (JSON) ==========
+function triggerFileDownload(jsonData, defaultFileName) {
+  const blob = new Blob([JSON.stringify(jsonData, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url; anchor.download = defaultFileName;
+  document.body.appendChild(anchor);
+  anchor.click(); document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById('btnBackupAll').addEventListener('click', async () => {
+  const categories = await db.categories.toArray();
+  const tools = await db.tools.toArray();
+
+  const backupData = {
+    tipoRespaldo: "inventario_herramientas_total",
+    fechaExportacion: new Date().toISOString(),
+    tablas: { categories, tools }
+  };
+
+  const fileName = `RespaldoInventario-Total-${getFormattedCurrentDate()}.json`;
+  triggerFileDownload(backupData, fileName);
+  showStatus('📦 Respaldo del inventario descargado', 2500);
+});
+
+document.getElementById('btnTriggerFileInput').addEventListener('click', () => {
+  document.getElementById('importFileInput').click();
+});
+
+document.getElementById('importFileInput').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  document.getElementById('selectedFileInfo').innerText = `📄 ${file.name} (${(file.size / 1024).toFixed(2)} KB)`;
+  
+  const reader = new FileReader();
+  reader.onload = function(evt) {
+    try {
+      loadedBackupData = JSON.parse(evt.target.result);
+      if (loadedBackupData.tipoRespaldo === "inventario_herramientas_total" && loadedBackupData.tablas) {
+        document.getElementById('btnProcessImport').style.display = 'block';
+        showStatus('✅ Archivo analizado correctamente', 2000);
+      } else {
+        throw new Error("Estructura inválida");
+      }
+    } catch(err) {
+      loadedBackupData = null;
+      document.getElementById('btnProcessImport').style.display = 'none';
+      document.getElementById('selectedFileInfo').innerText = '❌ Archivo incompatible';
+      showStatus('❌ Archivo erróneo', 3000);
+    }
+  };
+  reader.readAsText(file);
+});
+
+document.getElementById('btnProcessImport').addEventListener('click', async () => {
+  if (!loadedBackupData) return;
+
+  if (confirm('¿Integrar estos datos de respaldo al almacén local? Se respetarán registros existentes.')) {
+    try {
+      for (let c of loadedBackupData.tablas.categories) {
+        let existe = await db.categories.where('nombre').equals(c.nombre).first();
+        if (!existe) { await db.categories.add({ nombre: c.nombre }); }
+      }
+
+      const freshCategories = await db.categories.toArray();
+      const freshCatMap = new Map(freshCategories.map(cat => [cat.nombre, cat.id]));
+      const oldCatMap = new Map(loadedBackupData.tablas.categories.map(cat => [cat.id, cat.nombre]));
+
+      let countTools = 0;
+      for (let t of loadedBackupData.tablas.tools) {
+        let querySerial = t.serial || 'S/S';
+        let existeTool = false;
+
+        if (querySerial !== 'S/S') {
+          let check = await db.tools.where('serial').equals(querySerial).first();
+          if (check) existeTool = true;
+        }
+
+        if (!existeTool) {
+          const nombreCategoriaOriginal = oldCatMap.get(t.categoriaId);
+          const nuevoCategoriaId = freshCatMap.get(nombreCategoriaOriginal) || "";
+
+          await db.tools.add({
+            nombre: t.nombre,
+            marca: t.marca || 'S/M',
+            modelo: t.modelo || 'S/M',
+            serial: querySerial,
+            cantidad: parseInt(t.cantidad) || 1,
+            categoriaId: nuevoCategoriaId,
+            fechaAdquisicion: t.fechaAdquisicion || '—'
+          });
+          countTools++;
+        }
+      }
+
+      showStatus(`⚡ Procesado: ${countTools} herramientas importadas con éxito`, 3500);
+      document.getElementById('importFileInput').value = '';
+      document.getElementById('selectedFileInfo').innerText = 'Ningún archivo seleccionado';
+      document.getElementById('btnProcessImport').style.display = 'none';
+      loadedBackupData = null;
+
+    } catch (err) {
+      console.error(err);
+      showStatus('❌ Error al integrar base de datos', 3000);
+    }
   }
 });
 
+// ========== RESET TOTAL DE LA BASE DE DATOS ==========
+document.getElementById('resetAllDataBtn').addEventListener('click', async () => {
+  if (!confirm('⚠️ ¿ESTÁS SEGURO? Se borrará PERMANENTEMENTE todo el catálogo de herramientas y categorías.')) return;
+  if (!confirm('🚨 ¿Confirmación final? Perderás todo el inventario si no has descargado un respaldo JSON.')) return;
+
+  try {
+    await db.tools.clear();
+    await db.categories.clear();
+    showStatus('🔥 Datos de inventario eliminados con éxito', 3500);
+    setTimeout(() => { document.getElementById('btnBackToMenu').click(); }, 1000);
+  } catch (error) {
+    showStatus('❌ Error al resetear base de datos local', 3000);
+  }
+});
+
+// ========== UTILIDADES GENERALES ==========
 function escapeHtml(str) {
   if (!str) return '';
-  return str.replace(/[&<>'\"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[m]));
+  return str.replace(/[&<>'"]/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' }[m]));
 }
 
-function showStatus(msg, duration = 3000) {
-  const toast = document.getElementById('statusToast') || createToastElement();
-  toast.textContent = msg;
-  toast.classList.add('visible');
-  setTimeout(() => toast.classList.remove('visible'), duration);
-}
-
-function createToastElement() {
-  const el = document.createElement('div');
-  el.id = 'statusToast';
-  el.className = 'status-toast';
-  document.body.appendChild(el);
-  return el;
+function showStatus(msg, duration) {
+  const div = document.getElementById('statusMsg');
+  div.innerText = msg; div.classList.add('show');
+  setTimeout(() => div.classList.remove('show'), duration);
 }
